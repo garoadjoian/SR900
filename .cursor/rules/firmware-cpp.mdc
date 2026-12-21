@@ -1,0 +1,30 @@
+---
+description: Firmware C++ comment and member layout
+globs: firmware/**/*.{h,cpp}
+alwaysApply: false
+---
+
+# Firmware C++
+
+Doxygen comments and class state each have one home.
+
+- Put a function's Doxygen comment on its definition in the `.cpp` only. The header declaration is the signature, with no comment block.
+- Put a data member's comment on the member itself. Declare every class or struct member in the header and give it a default member initializer there. Do not repeat that initializer in the `.cpp`, and do not keep that object's state as file-scope variables.
+- A single shared instance is an inline variable next to its class: `inline Sr900Ble g_sr900;`
+- A struct that exists only inside one `.cpp` still initializes its members at the struct definition. Do not also assign those defaults at the instance.
+- File-local helpers that are not part of a class stay in the `.cpp`.
+- Do not edit `firmware/include/protocol_generated.h`. `tools/gen_protocol.py` overwrites it.
+
+```cpp
+// header
+class Bridge {
+ public:
+  void loop();
+ private:
+  bool cooling_ = false;
+};
+
+// cpp — comment is here, not on the declaration
+/** @brief Apply one pending write. */
+void Bridge::loop() {}
+```
