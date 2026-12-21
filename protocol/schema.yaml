@@ -1,0 +1,106 @@
+# Source of truth for the UDP command and telemetry packets.
+# Edit this file, then run: python tools/gen_protocol.py
+# Generated listings: protocol/command, protocol/telemetry
+# Layout fingerprints: protocol/CRC.command, protocol/CRC.telemetry
+
+protocol:
+  version: 2
+  endian: little
+  magic: SR
+  crc: crc32
+
+header:
+  - name: magic
+    type: u16
+    role: header
+  - name: version
+    type: u8
+    role: header
+  - name: type
+    type: u8
+    role: header
+  - name: seq
+    type: u32
+    role: header
+  - name: layout_crc
+    type: u32
+    role: header
+
+command:
+  - name: control_loopback_cmd
+    type: u32
+    role: internal
+  - name: mode
+    type: u8
+    role: writable
+    min: 0
+    max: 3
+  - name: heat
+    type: u8
+    role: writable
+    min: 0
+    max: 9
+  - name: fan
+    type: u8
+    role: writable
+    min: 0
+    max: 9
+  - name: roast_min
+    type: u8
+    role: writable
+    min: 0
+    max: 15
+  - name: cool_min
+    type: u8
+    role: writable
+    min: 0
+    max: 15
+  - name: flags
+    type: u8
+    role: writable
+
+telemetry:
+  - name: control_loopback_fb
+    type: u32
+    role: readonly
+  - name: status_seq
+    type: u32
+    role: readonly
+  - name: ble_state
+    type: u8
+    role: readonly
+  - name: roaster_state
+    type: u8
+    role: readonly
+  - name: bt_f
+    type: i16
+    role: readonly
+  - name: et_f
+    type: i16
+    role: readonly
+  - name: heat
+    type: u8
+    role: readonly
+  - name: fan
+    type: u8
+    role: readonly
+  - name: roast_time_s
+    type: u16
+    role: readonly
+  - name: status_age_ms
+    type: u16
+    role: readonly
+  - name: phone_connected
+    type: u8
+    role: readonly
+  - name: fault_bits
+    type: u16
+    role: readonly
+  - name: rx_crc_errors
+    type: u16
+    role: readonly
+
+trailer:
+  - name: crc32
+    type: u32
+    role: trailer

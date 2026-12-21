@@ -1,0 +1,27 @@
+# telemetry
+# packet_bytes: 41
+# version: 2
+# type: 2
+# endian: little
+# packet_crc: crc32 over every byte before the crc32 field
+# layout_crc: crc32 of this file; carried in the packet header
+# offset size type role name
+0      2    u16  header    magic
+2      1    u8   header    version
+3      1    u8   header    type
+4      4    u32  header    seq
+8      4    u32  header    layout_crc
+12     4    u32  readonly  control_loopback_fb
+16     4    u32  readonly  status_seq
+20     1    u8   readonly  ble_state
+21     1    u8   readonly  roaster_state
+22     2    i16  readonly  bt_f
+24     2    i16  readonly  et_f
+26     1    u8   readonly  heat
+27     1    u8   readonly  fan
+28     2    u16  readonly  roast_time_s
+30     2    u16  readonly  status_age_ms
+32     1    u8   readonly  phone_connected
+33     2    u16  readonly  fault_bits
+35     2    u16  readonly  rx_crc_errors
+37     4    u32  trailer   crc32

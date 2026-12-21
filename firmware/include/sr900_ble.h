@@ -1,0 +1,194 @@
+/**
+ * @file sr900_ble.h
+ * @brief BLE central for one FreshRoast SR900.
+ */
+
+#pragma once
+
+#include <Arduino.h>
+#include <NimBLEDevice.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "config.h"
+
+class Sr900ClientCB;
+class Sr900ScanCB;
+
+/**
+ * @brief Latest roaster reading and link faults visible to the bridge.
+ */
+struct Sr900Status {
+  /** @brief One of BLE_STATE_SCANNING .. BLE_STATE_READY. */
+  uint8_t ble_state = BLE_STATE_SCANNING;
+  /** @brief Idle, roasting, cooling, or unknown. */
+  uint8_t roaster_state = ROASTER_UNKNOWN;
+  /** @brief Bean temperature in °F, or -1 when unknown. */
+  int16_t bt_f = -1;
+  /** @brief Inlet temperature in °F, or -1 when unknown. */
+  int16_t et_f = -1;
+  /** @brief Heater level last reported by the roaster. */
+  uint8_t heat = 0;
+  /** @brief Fan level last reported by the roaster. */
+  uint8_t fan = 0;
+  /** @brief Roast time in seconds from the last status frame. */
+  uint16_t roast_time_s = 0;
+  /** @brief Increments once per status frame. */
+  uint32_t status_seq = 0;
+  /** @brief millis() of the last status frame. Zero means none yet. */
+  uint32_t last_status_ms = 0;
+  /** @brief Commanded heat or fan did not show up in status. */
+  bool token_fault = false;
+  /** @brief MAC handshake failed. */
+  bool handshake_fault = false;
+  /** @brief Settings acknowledgement timed out. */
+  bool settings_timeout = false;
+};
+
+/**
+ * @brief Scans, connects, completes the SR900 handshake, and writes commands.
+ */
+class Sr900Ble {
+ public:
+  void begin();
+  void loop();
+  bool ready() const;
+  Sr900Status status() const;
+  bool setHeat(uint8_t level);
+  bool setFan(uint8_t level);
+  bool startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan);
+  bool coolDown();
+  bool stopRoast(uint8_t coolMin);
+  void requestReconnect();
+
+ private:
+  friend class Sr900ClientCB;
+  friend class Sr900ScanCB;
+
+  bool writeFrame(uint8_t *frame, bool applyToken);
+  bool sendMacRequest();
+  bool sendSettings();
+  bool sendHeat(uint8_t level);
+  bool sendFan(uint8_t level);
+  bool sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan);
+  bool sendCoolDn();
+  bool sendStop();
+  void handleNotify(const uint8_t *data, size_t len);
+  void processFrame(const uint8_t *d);
+  void resetSession();
+  void startScan();
+  bool connectToFound();
+  void heartbeat();
+  void checkToken();
+  void drainNotifyQueue();
+  void enqueueNotify(const uint8_t *data, size_t len);
+  void clearNotifyQueue();
+  void armTokenCheck();
+
+  /** @brief Fixed SR900 frame length. Matches the frame helpers in the .cpp. */
+  static constexpr uint8_t kFrameLen = 34;
+  /** @brief Notification slots. One slot stays empty so full and empty differ. */
+  static constexpr uint8_t kNotifySlots = 8;
+
+  /** @brief Frames copied out of the NimBLE callback. */
+  uint8_t notifyQ_[kNotifySlots][kFrameLen] = {};
+  /** @brief Next slot the callback will write. */
+  volatile uint8_t notifyHead_ = 0;
+  /** @brief Next slot the loop will read. */
+  volatile uint8_t notifyTail_ = 0;
+  /** @brief Protects the notification ring. */
+  portMUX_TYPE notifyMux_ = portMUX_INITIALIZER_UNLOCKED;
+
+  /** @brief Reused BLE client. */
+  NimBLEClient *client_ = nullptr;
+  /** @brief df02 characteristic. Null until discovery succeeds. */
+  NimBLERemoteCharacteristic *writeChr_ = nullptr;
+  /** @brief Address from the latest matching advertisement. */
+  NimBLEAddress foundAddr_{};
+  /** @brief True after a matching advertisement has been stored. */
+  bool haveFound_ = false;
+  /** @brief The loop should connect to foundAddr_. */
+  bool doConnect_ = false;
+  /** @brief Notifications are subscribed and the link is up. */
+  bool connected_ = false;
+  /** @brief The loop should start another scan. */
+  bool wantScan_ = true;
+
+  /** @brief Scanning, connecting, handshake, or ready. */
+  uint8_t bleState_ = BLE_STATE_SCANNING;
+  /** @brief Last known roaster state, or unknown before the first status. */
+  uint8_t roasterState_ = ROASTER_UNKNOWN;
+  /** @brief Last bean temperature, °F. -1 until a frame carries one. */
+  int16_t bt_ = -1;
+  /** @brief Last inlet temperature, °F. -1 until a frame carries one. */
+  int16_t et_ = -1;
+  /** @brief Heater level from the last status frame. */
+  uint8_t heat_ = 0;
+  /** @brief Fan level from the last status frame. */
+  uint8_t fan_ = 0;
+  /** @brief Roast seconds from the last status frame. */
+  uint16_t roastTimeS_ = 0;
+  /** @brief Count of status frames seen since boot. */
+  uint32_t statusSeq_ = 0;
+  /** @brief millis() of the last status frame. Zero means none this session. */
+  uint32_t lastStatusMs_ = 0;
+  /** @brief Cooler is running. Kept across reconnect because status still says roasting. */
+  bool cooling_ = false;
+
+  /** @brief Roaster MAC from the type-39 reply. */
+  uint8_t mac_[6] = {};
+  /** @brief Random bytes from the MAC request. The token is derived from these. */
+  uint8_t rnd_[4] = {};
+  /** @brief Session token placed in bytes 1–4 of later commands. */
+  uint8_t token_[4] = {};
+  /** @brief True after a MAC reply has produced a token. */
+  bool haveToken_ = false;
+  /** @brief Settings frame was acknowledged by the stack. */
+  bool settingsPushed_ = false;
+  /** @brief Roaster sent the settings acknowledgement. */
+  bool settingsAcked_ = false;
+  /** @brief Handshake finished. Commands may be written. */
+  bool handshakeDone_ = false;
+  /** @brief Heartbeats since the last MAC request. */
+  uint8_t macWaited_ = 0;
+  /** @brief MAC requests sent on this connection. */
+  uint8_t macAttempts_ = 0;
+  /** @brief Heartbeats spent waiting for the settings acknowledgement. */
+  uint8_t settingsWaited_ = 0;
+  /** @brief A commanded heat or fan level has matched status. */
+  bool tokenConfirmed_ = false;
+  /** @brief Heartbeats the latest command has disagreed with status. */
+  uint8_t tokenWaited_ = 0;
+  /** @brief Token check failed on this connection. */
+  bool tokenFault_ = false;
+  /** @brief MAC requests were exhausted. */
+  bool handshakeFault_ = false;
+  /** @brief Settings acknowledgement did not arrive in time. */
+  bool settingsTimeout_ = false;
+
+  /** @brief A heater level has been written on this connection. */
+  bool heatCommanded_ = false;
+  /** @brief A fan level has been written on this connection. */
+  bool fanCommanded_ = false;
+  /** @brief Last heater level written. */
+  uint8_t lastHeat_ = 1;
+  /** @brief Last fan level written. */
+  uint8_t lastFan_ = 1;
+
+  /** @brief STOP was sent and the roaster has not finished yet. */
+  bool stopRequested_ = false;
+  /** @brief STOP attempts so far, including the first. */
+  uint8_t stopAttempts_ = 0;
+  /** @brief Seconds waited since the last STOP. */
+  uint32_t stopWaitedS_ = 0;
+  /** @brief Cool minutes used to space STOP retries. */
+  uint8_t coolMin_ = DEFAULT_COOL_MIN;
+
+  /** @brief millis() of the last heartbeat. */
+  uint32_t lastHeartbeatMs_ = 0;
+  /** @brief millis() of the last status line on serial. */
+  uint32_t lastStatusPrintMs_ = 0;
+};
+
+/** @brief The one SR900 connection used by the bridge. */
+inline Sr900Ble g_sr900;

@@ -1,0 +1,6 @@
+# Listing CRCs are computed over the exact file bytes, so keep LF everywhere.
+protocol/command text eol=lf
+protocol/telemetry text eol=lf
+protocol/CRC.command text eol=lf
+protocol/CRC.telemetry text eol=lf
+firmware/include/protocol_generated.h text eol=lf

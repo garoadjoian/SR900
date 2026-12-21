@@ -1,0 +1,21 @@
+# command
+# packet_bytes: 26
+# version: 2
+# type: 1
+# endian: little
+# packet_crc: crc32 over every byte before the crc32 field
+# layout_crc: crc32 of this file; carried in the packet header
+# offset size type role name
+0      2    u16  header    magic
+2      1    u8   header    version
+3      1    u8   header    type
+4      4    u32  header    seq
+8      4    u32  header    layout_crc
+12     4    u32  internal  control_loopback_cmd
+16     1    u8   writable  mode
+17     1    u8   writable  heat
+18     1    u8   writable  fan
+19     1    u8   writable  roast_min
+20     1    u8   writable  cool_min
+21     1    u8   writable  flags
+22     4    u32  trailer   crc32
