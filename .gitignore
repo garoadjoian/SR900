@@ -7,3 +7,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 host/.venv/
+host/web/node_modules/
+host/web/dist/
