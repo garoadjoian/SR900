@@ -30,11 +30,15 @@ One constant, `TELEMETRY_HZ`, sets both rates:
 | Telemetry (firmware → host) | `TELEMETRY_HZ` | 100 Hz |
 | Commands (host → firmware) | `TELEMETRY_HZ / 2` | 50 Hz |
 
-`TELEMETRY_HZ` of 200 (commands at 100 Hz) is also valid. Telemetry is twice the
-command rate so each host control cycle still sees a new packet if one is lost.
+`TELEMETRY_HZ` of 200 (commands at 100 Hz) is also valid. The two rates are
+independent. Telemetry runs twice as fast as commands, but neither timer waits
+on the other.
 
-The host control loop is driven by incoming telemetry: one cycle every second
-telemetry packet. The host does not run that loop from its own timer.
+The host sends commands on its own timer from the moment it starts. The
+firmware sends telemetry on its own timer, and only after it has accepted a
+first command, because that command is how it learns the return address and
+port. After that first command, a gap in telemetry does not slow or stop
+commands, and a gap in commands does not slow or stop telemetry.
 
 The roaster itself reports status about once a second. Most telemetry packets
 therefore repeat the last reading. `status_seq` and `status_age_ms` tell a fresh
@@ -185,7 +189,7 @@ clears on the next in-range command.
 This channel measures only the UDP hop between the PC and the ATOMS3. It is
 independent of the roaster's `status_seq`.
 
-1. On each control cycle the host writes its cycle counter into
+1. On each command tick the host writes its cycle counter into
    `control_loopback_cmd`.
 2. The firmware copies that value from the most recent valid command into
    `control_loopback_fb` on every telemetry packet.
@@ -197,8 +201,8 @@ On a healthy link the latency stays at 0 or 1. A value that keeps growing means
 commands are being lost or delayed. `control_loopback_fb` is the command
 acknowledgement; there is no separate `ack_seq`.
 
-The link service logs the latency every cycle. Turning a sustained high latency
-into a dashboard warning is later alert-config work.
+The link service records the latency on every telemetry packet. Turning a
+sustained high latency into a dashboard warning is later alert-config work.
 
 ## Fresh packet vs fresh measurement
 
