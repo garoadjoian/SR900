@@ -56,7 +56,7 @@ static constexpr uint8_t MODE_STOP = 3;
 static constexpr uint8_t BLE_STATE_SCANNING = 0;
 /** @brief Connecting and discovering the df00 service. */
 static constexpr uint8_t BLE_STATE_CONNECTING = 1;
-/** @brief MAC request, token, and settings handshake. */
+/** @brief AUTH1/AUTH2, MAC request, token, RTA1, and DF 32 handshake. */
 static constexpr uint8_t BLE_STATE_HANDSHAKE = 2;
 /** @brief Handshake finished; commands may be written. */
 static constexpr uint8_t BLE_STATE_READY = 3;

@@ -162,7 +162,7 @@ only to that sender.
 | --- | --- | --- |
 | 0 | scanning | Looking for a device whose name starts with `SR900` |
 | 1 | connecting | Connecting and discovering the `df00` service |
-| 2 | handshake | MAC request, token, settings, waiting for the settings acknowledgement |
+| 2 | handshake | AUTH1/AUTH2, encrypted MAC request, token, RTA1, DF 32, waiting for the first status frame |
 | 3 | ready | Handshake complete; commands may be written |
 
 ### `fault_bits`
@@ -173,7 +173,7 @@ only to that sender.
 | 1 | `BLE_DOWN` | BLE link is not ready |
 | 2 | `TOKEN` | Commanded heat/fan did not appear in status within about 6 s; reconnecting |
 | 3 | `WIFI_DOWN` | Wi-Fi is not connected |
-| 4 | `HANDSHAKE` | MAC or settings handshake failed; reconnecting |
+| 4 | `HANDSHAKE` | AUTH, MAC, or status-stream handshake failed; reconnecting |
 | 5 | `LOCAL_COOL` | The ATOMS3 button requested emergency cool |
 | 6 | `CMD_RANGE` | Last command had an out-of-range field |
 | 7 | `SETTINGS_TIMEOUT` | Settings acknowledgement did not arrive; handshake continued anyway |
@@ -249,11 +249,11 @@ If a successful heat or fan write does not appear in status within about 6 s,
 the firmware sets `TOKEN` and reconnects. Each later heat or fan write arms
 that check again. If START is ignored and the roaster stays idle, the firmware
 leaves it idle. The host sends a new roast command if it wants another START.
-A failed settings write is retried on the next handshake heartbeat.
+Handshake no longer pushes the legacy settings frame. After RTA1 it writes `DF 32` with a zero payload, then waits for the first type-33 status frame. Settings can still be written later if a caller asks for them.
 
 ## BLE write budget
 
-The roaster accepts one 34-byte write with response on characteristic `df02`.
+After AUTH1/AUTH2, the roaster accepts one 60-byte encrypted write with response on characteristic `df02`. The inner command is still the legacy 34-byte frame.
 Each write takes tens of milliseconds. The 50 Hz command stream is therefore
 not forwarded one-for-one:
 
