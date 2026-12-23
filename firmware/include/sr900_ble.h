@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "sr900_crypto.h"
 
 class Sr900ClientCB;
 class Sr900ScanCB;
@@ -39,7 +40,7 @@ struct Sr900Status {
   uint32_t last_status_ms = 0;
   /** @brief Commanded heat or fan did not show up in status. */
   bool token_fault = false;
-  /** @brief MAC handshake failed. */
+  /** @brief AUTH or MAC handshake failed. */
   bool handshake_fault = false;
   /** @brief Settings acknowledgement timed out. */
   bool settings_timeout = false;
@@ -65,8 +66,12 @@ class Sr900Ble {
   friend class Sr900ClientCB;
   friend class Sr900ScanCB;
 
+  bool writeRaw(const uint8_t *data, size_t len);
   bool writeFrame(uint8_t *frame, bool applyToken);
+  bool sendAuth1();
   bool sendMacRequest();
+  bool sendAttest();
+  bool sendStreamStart();
   bool sendSettings();
   bool sendHeat(uint8_t level);
   bool sendFan(uint8_t level);
@@ -74,6 +79,7 @@ class Sr900Ble {
   bool sendCoolDn();
   bool sendStop();
   void handleNotify(const uint8_t *data, size_t len);
+  void handleAuth2Chunk(const uint8_t *data, size_t len);
   void processFrame(const uint8_t *d);
   void resetSession();
   void startScan();
@@ -87,11 +93,15 @@ class Sr900Ble {
 
   /** @brief Fixed SR900 frame length. Matches the frame helpers in the .cpp. */
   static constexpr uint8_t kFrameLen = 34;
+  /** @brief Largest notify copied out of the NimBLE callback. */
+  static constexpr uint16_t kNotifyMax = 256;
   /** @brief Notification slots. One slot stays empty so full and empty differ. */
   static constexpr uint8_t kNotifySlots = 8;
 
-  /** @brief Frames copied out of the NimBLE callback. */
-  uint8_t notifyQ_[kNotifySlots][kFrameLen] = {};
+  /** @brief Notify payloads copied out of the NimBLE callback. */
+  uint8_t notifyQ_[kNotifySlots][kNotifyMax] = {};
+  /** @brief Byte count stored in each notify slot. */
+  uint16_t notifyLen_[kNotifySlots] = {};
   /** @brief Next slot the callback will write. */
   volatile uint8_t notifyHead_ = 0;
   /** @brief Next slot the loop will read. */
@@ -135,6 +145,25 @@ class Sr900Ble {
   /** @brief Cooler is running. Kept across reconnect because status still says roasting. */
   bool cooling_ = false;
 
+  /** @brief AUTH1/AUTH2 session and AES-GCM transport. */
+  Sr900Crypto crypto_{};
+  /** @brief AUTH2 chunk payloads, indexed by chunk number. */
+  uint8_t auth2Chunk_[4][110] = {};
+  /** @brief Bytes stored in each AUTH2 chunk. */
+  uint8_t auth2ChunkLen_[4] = {};
+  /** @brief Bit mask of AUTH2 chunks received. */
+  uint8_t auth2Got_ = 0;
+  /** @brief AUTH1 frames sent on this connection. */
+  uint8_t authAttempts_ = 0;
+  /** @brief Heartbeats spent waiting for AUTH2. */
+  uint8_t authWaited_ = 0;
+  /** @brief RTA1 attestation request has been written. */
+  bool attestSent_ = false;
+  /** @brief Bit mask of RTA1 fragments received. */
+  uint8_t attestGot_ = 0;
+  /** @brief Heartbeats spent waiting for RTA1 fragments. */
+  uint8_t attestWaited_ = 0;
+
   /** @brief Roaster MAC from the type-39 reply. */
   uint8_t mac_[6] = {};
   /** @brief Random bytes from the MAC request. The token is derived from these. */
@@ -143,6 +172,12 @@ class Sr900Ble {
   uint8_t token_[4] = {};
   /** @brief True after a MAC reply has produced a token. */
   bool haveToken_ = false;
+  /** @brief DF 32 status-stream start has been written. */
+  bool streamStarted_ = false;
+  /** @brief DF 32 writes sent on this connection. */
+  uint8_t streamAttempts_ = 0;
+  /** @brief Heartbeats spent waiting for the first status frame. */
+  uint8_t streamWaited_ = 0;
   /** @brief Settings frame was acknowledged by the stack. */
   bool settingsPushed_ = false;
   /** @brief Roaster sent the settings acknowledgement. */
@@ -153,8 +188,6 @@ class Sr900Ble {
   uint8_t macWaited_ = 0;
   /** @brief MAC requests sent on this connection. */
   uint8_t macAttempts_ = 0;
-  /** @brief Heartbeats spent waiting for the settings acknowledgement. */
-  uint8_t settingsWaited_ = 0;
   /** @brief A commanded heat or fan level has matched status. */
   bool tokenConfirmed_ = false;
   /** @brief Heartbeats the latest command has disagreed with status. */

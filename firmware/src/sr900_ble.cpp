@@ -43,6 +43,12 @@ constexpr uint8_t TYPE_STOP = 25;
 constexpr uint8_t TYPE_MAC_REQ = 38;
 /** @brief Write type: push settings. */
 constexpr uint8_t TYPE_SETTINGS = 43;
+/** @brief Write type: RTA1 attestation request. */
+constexpr uint8_t TYPE_ATTEST = 48;
+/** @brief Write type: start the periodic status stream. */
+constexpr uint8_t TYPE_STREAM = 50;
+/** @brief Byte 5 of the status-stream start frame. */
+constexpr uint8_t STREAM_BYTE = 0xDF;
 
 /** @brief Notify type: settings accepted. */
 constexpr uint8_t RES_SETTINGS_ACK = 28;
@@ -56,15 +62,33 @@ constexpr uint8_t RES_COOLER = 35;
 constexpr uint8_t RES_FINISHED = 36;
 /** @brief Notify type: MAC and the random bytes' matching token source. */
 constexpr uint8_t RES_MAC = 39;
+/** @brief Notify type: one RTA1 attestation fragment. */
+constexpr uint8_t RES_ATTEST = 49;
 
 /** @brief How often @ref Sr900Ble::heartbeat runs. */
 constexpr uint32_t HEARTBEAT_MS = 1000;
+/** @brief AUTH1 frame length. */
+constexpr uint8_t AUTH1_LEN = 129;
+/** @brief Reassembled AUTH2 length. */
+constexpr uint16_t AUTH2_LEN = 361;
+/** @brief AUTH2 notification chunk header length. */
+constexpr uint8_t AUTH2_HDR_LEN = 10;
+/** @brief Encrypted transport packet length. */
+constexpr uint8_t WIRE_LEN = 60;
+/** @brief Heartbeats to wait before repeating an unanswered AUTH1. */
+constexpr uint8_t AUTH_RETRY_TICKS = 2;
+/** @brief Unanswered AUTH1 frames before the link is dropped. */
+constexpr uint8_t AUTH_RETRY_LIMIT = 3;
+/** @brief Heartbeats to wait for RTA1 fragments before continuing. */
+constexpr uint8_t ATTEST_WAIT_TICKS = 3;
 /** @brief Heartbeats to wait before repeating an unanswered MAC request. */
 constexpr uint8_t MAC_RETRY_TICKS = 4;
 /** @brief Unanswered MAC requests before the link is dropped. */
 constexpr uint8_t MAC_RETRY_LIMIT = 3;
-/** @brief Heartbeats to wait for the settings acknowledgement. */
-constexpr uint8_t SETTINGS_ACK_TICKS = 8;
+/** @brief Heartbeats to wait for the first status frame after DF 32. */
+constexpr uint8_t STREAM_WAIT_TICKS = 4;
+/** @brief DF 32 writes before the link is dropped. */
+constexpr uint8_t STREAM_RETRY_LIMIT = 3;
 /** @brief Heartbeats a commanded level may be missing before reconnect. */
 constexpr uint8_t TOKEN_CHECK_TICKS = 6;
 /** @brief Maximum STOP retries after the first send. */
@@ -73,6 +97,20 @@ constexpr uint8_t STOP_RETRY_LIMIT = 10;
 constexpr uint32_t STOP_RETRY_MARGIN_S = 30;
 /** @brief External probe and 113–118 V. */
 constexpr uint8_t SETTINGS_BYTE = 64 + 2;
+
+/**
+ * @brief Print one BLE payload as hex on the serial console.
+ * @param label Write or notify tag.
+ * @param data Payload bytes.
+ * @param len Payload length.
+ */
+void printPayload(const char *label, const uint8_t *data, size_t len) {
+  Serial.printf("%s len=%u", label, static_cast<unsigned>(len));
+  for (size_t i = 0; i < len; ++i) {
+    Serial.printf(" %02X", data[i]);
+  }
+  Serial.println();
+}
 
 /** @brief SR900 data service. */
 constexpr const char *SERVICE_UUID = "0000df00-0000-1000-8000-00805f9b34fb";
@@ -182,17 +220,19 @@ void computeToken(const uint8_t mac[6], const uint8_t rnd[4], uint8_t token[4]) 
 /**
  * @brief Copy one notification into the ring. Drops it when the ring is full.
  * @param data Notification bytes.
- * @param len Notification length. Anything other than 34 is ignored.
+ * @param len Notification length. Longer payloads are truncated to kNotifyMax.
  */
 void Sr900Ble::enqueueNotify(const uint8_t *data, size_t len) {
   static_assert(FRAME_LEN == kFrameLen, "frame length must match Sr900Ble::kFrameLen");
-  if (len != FRAME_LEN) {
+  if (data == nullptr || len == 0) {
     return;
   }
+  const uint16_t stored = len > kNotifyMax ? kNotifyMax : static_cast<uint16_t>(len);
   portENTER_CRITICAL(&notifyMux_);
   const uint8_t next = static_cast<uint8_t>((notifyHead_ + 1) % kNotifySlots);
   if (next != notifyTail_) {
-    memcpy(notifyQ_[notifyHead_], data, FRAME_LEN);
+    memcpy(notifyQ_[notifyHead_], data, stored);
+    notifyLen_[notifyHead_] = stored;
     notifyHead_ = next;
   }
   portEXIT_CRITICAL(&notifyMux_);
@@ -203,6 +243,7 @@ void Sr900Ble::clearNotifyQueue() {
   portENTER_CRITICAL(&notifyMux_);
   notifyHead_ = 0;
   notifyTail_ = 0;
+  memset(notifyLen_, 0, sizeof(notifyLen_));
   portEXIT_CRITICAL(&notifyMux_);
 }
 
@@ -262,6 +303,7 @@ class Sr900ScanCB : public NimBLEScanCallbacks {
 
 /** @brief Initialize NimBLE and start the first scan. */
 void Sr900Ble::begin() {
+  crypto_.begin();
   NimBLEDevice::init("sr900-bridge");
   NimBLEDevice::setPower(9);
   NimBLEScan *scan = NimBLEDevice::getScan();
@@ -279,13 +321,24 @@ void Sr900Ble::begin() {
  * Cooling is kept. Status still reports roasting while the cooler runs.
  */
 void Sr900Ble::resetSession() {
+  crypto_.reset();
+  memset(auth2Chunk_, 0, sizeof(auth2Chunk_));
+  memset(auth2ChunkLen_, 0, sizeof(auth2ChunkLen_));
+  auth2Got_ = 0;
+  authAttempts_ = 0;
+  authWaited_ = 0;
+  attestSent_ = false;
+  attestGot_ = 0;
+  attestWaited_ = 0;
   haveToken_ = false;
+  streamStarted_ = false;
+  streamAttempts_ = 0;
+  streamWaited_ = 0;
   settingsPushed_ = false;
   settingsAcked_ = false;
   handshakeDone_ = false;
   macWaited_ = 0;
   macAttempts_ = 0;
-  settingsWaited_ = 0;
   tokenConfirmed_ = false;
   tokenWaited_ = 0;
   heatCommanded_ = false;
@@ -320,8 +373,8 @@ void Sr900Ble::startScan() {
 }
 
 /**
- * @brief Connect, subscribe to notifications, and send the MAC request.
- * @return True when the MAC request was written.
+ * @brief Connect, subscribe to notifications, and send AUTH1.
+ * @return True when AUTH1 was written.
  */
 bool Sr900Ble::connectToFound() {
   bleState_ = BLE_STATE_CONNECTING;
@@ -365,10 +418,47 @@ bool Sr900Ble::connectToFound() {
   handshakeFault_ = false;
   tokenFault_ = false;
   settingsTimeout_ = false;
-  Serial.println("BLE connected, requesting MAC");
-  sendMacRequest();
+  Serial.printf("BLE connected, MTU %u, sending AUTH1\n", client_->getMTU());
+  sendAuth1();
   lastHeartbeatMs_ = millis();
   return true;
+}
+
+/**
+ * @brief Write raw bytes to df02 with a response.
+ * @param data Payload.
+ * @param len Payload length.
+ * @return True when the stack acknowledged the write.
+ */
+bool Sr900Ble::writeRaw(const uint8_t *data, size_t len) {
+  if (!connected_) {
+    return false;
+  }
+  NimBLERemoteCharacteristic *chr = writeChr_;
+  if (chr == nullptr) {
+    return false;
+  }
+  printPayload("BLE write", data, len);
+  const bool ok = chr->writeValue(data, len, true);
+  if (!ok) {
+    Serial.println("BLE write failed");
+  }
+  return ok;
+}
+
+/** @brief Build and write AUTH1, then wait for AUTH2 chunks. */
+bool Sr900Ble::sendAuth1() {
+  uint8_t auth1[AUTH1_LEN];
+  if (!crypto_.makeAuth1(auth1)) {
+    Serial.println("AUTH1 build failed");
+    return false;
+  }
+  memset(auth2Chunk_, 0, sizeof(auth2Chunk_));
+  memset(auth2ChunkLen_, 0, sizeof(auth2ChunkLen_));
+  auth2Got_ = 0;
+  authAttempts_++;
+  authWaited_ = 0;
+  return writeRaw(auth1, AUTH1_LEN);
 }
 
 /**
@@ -378,11 +468,7 @@ bool Sr900Ble::connectToFound() {
  * @return True when the stack acknowledged the write.
  */
 bool Sr900Ble::writeFrame(uint8_t *frame, bool applyToken) {
-  if (!connected_) {
-    return false;
-  }
-  NimBLERemoteCharacteristic *chr = writeChr_;
-  if (chr == nullptr) {
+  if (!connected_ || writeChr_ == nullptr) {
     return false;
   }
   if (applyToken) {
@@ -392,11 +478,15 @@ bool Sr900Ble::writeFrame(uint8_t *frame, bool applyToken) {
     memcpy(frame + 1, token_, 4);
   }
   finalizeFrame(frame);
-  const bool ok = chr->writeValue(frame, FRAME_LEN, true);
-  if (!ok) {
-    Serial.println("BLE write failed");
+  if (!crypto_.ready()) {
+    Serial.println("BLE write before encrypted session");
+    return false;
   }
-  return ok;
+  uint8_t wire[WIRE_LEN];
+  if (!crypto_.encryptC2d(frame, wire)) {
+    return false;
+  }
+  return writeRaw(wire, WIRE_LEN);
 }
 
 /** @brief Write a MAC request. It keeps SEQO and stores four random bytes. */
@@ -412,6 +502,38 @@ bool Sr900Ble::sendMacRequest() {
   return writeFrame(frame, false);
 }
 
+/** @brief Write the RTA1 attestation request. */
+bool Sr900Ble::sendAttest() {
+  uint8_t frame[FRAME_LEN];
+  newFrame(frame);
+  frame[5] = 0;
+  frame[6] = TYPE_ATTEST;
+  memcpy(frame + 7, mac_, 6);
+  fillRandom(frame, 13, 30);
+  if (!writeFrame(frame, true)) {
+    return false;
+  }
+  attestSent_ = true;
+  attestWaited_ = 0;
+  return true;
+}
+
+/** @brief Write DF 32 to start the periodic status stream. */
+bool Sr900Ble::sendStreamStart() {
+  uint8_t frame[FRAME_LEN];
+  newFrame(frame);
+  frame[5] = STREAM_BYTE;
+  frame[6] = TYPE_STREAM;
+  Serial.println("Start status stream");
+  if (!writeFrame(frame, true)) {
+    return false;
+  }
+  streamStarted_ = true;
+  streamAttempts_++;
+  streamWaited_ = 0;
+  return true;
+}
+
 /** @brief Write settings for the external probe and 113–118 V. */
 bool Sr900Ble::sendSettings() {
   uint8_t frame[FRAME_LEN];
@@ -425,7 +547,6 @@ bool Sr900Ble::sendSettings() {
     return false;
   }
   settingsPushed_ = true;
-  settingsWaited_ = 0;
   return true;
 }
 
@@ -511,10 +632,72 @@ bool Sr900Ble::sendStop() {
  * @param len Frame length.
  */
 void Sr900Ble::handleNotify(const uint8_t *data, size_t len) {
-  if (!frameValid(data, len)) {
+  if (data == nullptr || len == 0) {
     return;
   }
-  processFrame(data);
+  if (!crypto_.ready()) {
+    handleAuth2Chunk(data, len);
+    return;
+  }
+  if (len != WIRE_LEN) {
+    Serial.printf("Encrypted frame rejected, len=%u\n", static_cast<unsigned>(len));
+    return;
+  }
+  uint8_t plain[FRAME_LEN];
+  if (!crypto_.decryptD2c(data, plain)) {
+    return;
+  }
+  printPayload("BLE plain", plain, FRAME_LEN);
+  if (!frameValid(plain, FRAME_LEN)) {
+    Serial.println("Inner frame rejected");
+    return;
+  }
+  processFrame(plain);
+}
+
+/**
+ * @brief Collect one AUTH2 notification and accept AUTH2 when all chunks arrive.
+ * @param data Notification bytes.
+ * @param len Notification length.
+ */
+void Sr900Ble::handleAuth2Chunk(const uint8_t *data, size_t len) {
+  if (len < AUTH2_HDR_LEN || data[0] != 'S' || data[1] != 'R' || data[2] != 0x01 ||
+      data[3] != 0x02) {
+    Serial.printf("AUTH2 chunk rejected, len=%u\n", static_cast<unsigned>(len));
+    return;
+  }
+  const uint8_t idx = data[4];
+  const uint8_t total = data[5];
+  const uint16_t totalLen = static_cast<uint16_t>((data[6] << 8) | data[7]);
+  const uint16_t chunkLen = static_cast<uint16_t>(data[8] | (data[9] << 8));
+  if (total != 4 || totalLen != AUTH2_LEN || idx > 3 || chunkLen > 110 ||
+      len != AUTH2_HDR_LEN + chunkLen) {
+    Serial.println("AUTH2 chunk header mismatch");
+    return;
+  }
+  memcpy(auth2Chunk_[idx], data + AUTH2_HDR_LEN, chunkLen);
+  auth2ChunkLen_[idx] = static_cast<uint8_t>(chunkLen);
+  auth2Got_ = static_cast<uint8_t>(auth2Got_ | (1u << idx));
+  if (auth2Got_ != 0x0F) {
+    return;
+  }
+  uint8_t auth2[AUTH2_LEN];
+  size_t off = 0;
+  for (uint8_t i = 0; i < 4; ++i) {
+    memcpy(auth2 + off, auth2Chunk_[i], auth2ChunkLen_[i]);
+    off += auth2ChunkLen_[i];
+  }
+  if (off != AUTH2_LEN) {
+    Serial.println("AUTH2 reassembly length mismatch");
+    auth2Got_ = 0;
+    return;
+  }
+  if (!crypto_.acceptAuth2(auth2, AUTH2_LEN)) {
+    handshakeFault_ = true;
+    requestReconnect();
+    return;
+  }
+  sendMacRequest();
 }
 
 /**
@@ -523,6 +706,13 @@ void Sr900Ble::handleNotify(const uint8_t *data, size_t len) {
  */
 void Sr900Ble::processFrame(const uint8_t *d) {
   const uint8_t type = d[6];
+  if (type == RES_ATTEST) {
+    const uint8_t frag = d[5];
+    if (frag < 4) {
+      attestGot_ = static_cast<uint8_t>(attestGot_ | (1u << frag));
+    }
+    return;
+  }
   if (type == RES_MAC) {
     memcpy(mac_, d + 7, 6);
     computeToken(mac_, rnd_, token_);
@@ -582,11 +772,13 @@ void Sr900Ble::processFrame(const uint8_t *d) {
 /** @brief Parse every frame currently in the notification ring. */
 void Sr900Ble::drainNotifyQueue() {
   while (true) {
-    uint8_t frame[FRAME_LEN];
+    uint8_t frame[kNotifyMax];
+    uint16_t len = 0;
     bool have = false;
     portENTER_CRITICAL(&notifyMux_);
     if (notifyTail_ != notifyHead_) {
-      memcpy(frame, notifyQ_[notifyTail_], FRAME_LEN);
+      len = notifyLen_[notifyTail_];
+      memcpy(frame, notifyQ_[notifyTail_], len);
       notifyTail_ = static_cast<uint8_t>((notifyTail_ + 1) % kNotifySlots);
       have = true;
     }
@@ -594,7 +786,8 @@ void Sr900Ble::drainNotifyQueue() {
     if (!have) {
       break;
     }
-    handleNotify(frame, FRAME_LEN);
+    printPayload("BLE notify", frame, len);
+    handleNotify(frame, len);
   }
 }
 
@@ -639,6 +832,20 @@ void Sr900Ble::heartbeat() {
   if (!connected_) {
     return;
   }
+  if (!crypto_.ready()) {
+    authWaited_++;
+    if (authWaited_ >= AUTH_RETRY_TICKS) {
+      if (authAttempts_ >= AUTH_RETRY_LIMIT) {
+        Serial.println("No AUTH2 response, reconnecting");
+        handshakeFault_ = true;
+        requestReconnect();
+      } else {
+        Serial.println("AUTH1 retry");
+        sendAuth1();
+      }
+    }
+    return;
+  }
   if (!haveToken_) {
     macWaited_++;
     if (macWaited_ >= MAC_RETRY_TICKS) {
@@ -653,18 +860,36 @@ void Sr900Ble::heartbeat() {
     }
     return;
   }
-  if (!settingsPushed_) {
-    sendSettings();
+  if (!attestSent_) {
+    sendAttest();
+    return;
+  }
+  if (attestGot_ != 0x0F && attestWaited_ < ATTEST_WAIT_TICKS) {
+    attestWaited_++;
+    return;
+  }
+  if (attestGot_ != 0x0F) {
+    Serial.println("RTA1 fragments incomplete, continuing");
+  }
+  if (!streamStarted_) {
+    sendStreamStart();
     return;
   }
   if (!handshakeDone_) {
-    if (!settingsAcked_ && settingsWaited_ < SETTINGS_ACK_TICKS) {
-      settingsWaited_++;
+    if (lastStatusMs_ == 0 && streamWaited_ < STREAM_WAIT_TICKS) {
+      streamWaited_++;
       return;
     }
-    if (!settingsAcked_) {
-      settingsTimeout_ = true;
-      Serial.println("Settings ack timeout, continuing");
+    if (lastStatusMs_ == 0) {
+      if (streamAttempts_ >= STREAM_RETRY_LIMIT) {
+        Serial.println("No status after DF 32, reconnecting");
+        handshakeFault_ = true;
+        requestReconnect();
+      } else {
+        Serial.println("DF 32 retry");
+        sendStreamStart();
+      }
+      return;
     }
     handshakeDone_ = true;
     bleState_ = BLE_STATE_READY;
