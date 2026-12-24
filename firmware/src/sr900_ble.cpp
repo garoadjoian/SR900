@@ -50,8 +50,8 @@ constexpr uint8_t TYPE_STREAM = 50;
 /** @brief Byte 5 of the status-stream start frame. */
 constexpr uint8_t STREAM_BYTE = 0xDF;
 
-/** @brief Notify type: settings accepted. */
-constexpr uint8_t RES_SETTINGS_ACK = 28;
+/** @brief Notify type: settings, faults, and other status codes. */
+constexpr uint8_t RES_REPLY_28 = 28;
 /** @brief Notify type: periodic status. */
 constexpr uint8_t RES_STATUS = 33;
 /** @brief Notify type: roast started. */
@@ -62,6 +62,8 @@ constexpr uint8_t RES_COOLER = 35;
 constexpr uint8_t RES_FINISHED = 36;
 /** @brief Notify type: MAC and the random bytes' matching token source. */
 constexpr uint8_t RES_MAC = 39;
+/** @brief Notify type: START or STOP refused. */
+constexpr uint8_t RES_REFUSED = 40;
 /** @brief Notify type: one RTA1 attestation fragment. */
 constexpr uint8_t RES_ATTEST = 49;
 
@@ -95,8 +97,16 @@ constexpr uint8_t TOKEN_CHECK_TICKS = 6;
 constexpr uint8_t STOP_RETRY_LIMIT = 10;
 /** @brief Extra seconds added to the cool time before STOP is retried. */
 constexpr uint32_t STOP_RETRY_MARGIN_S = 30;
-/** @brief External probe and 113–118 V. */
-constexpr uint8_t SETTINGS_BYTE = 64 + 2;
+/** @brief Reply 28 code: no zero crossing detected. */
+constexpr uint8_t REPLY28_NO_ZERO_CROSSING = 2;
+/** @brief Reply 28 code: settings accepted. */
+constexpr uint8_t REPLY28_SETTINGS_ACK = 6;
+/** @brief Reply 40 code: STOP refused, more cooling required. */
+constexpr uint8_t REPLY40_STOP_REFUSED = 0;
+/** @brief Reply 40 code: START refused, base too hot. */
+constexpr uint8_t REPLY40_START_REFUSED = 1;
+/** @brief Status byte 21 value that Roast-Tech treats as cooling. */
+constexpr uint8_t STATUS_COOLING_BYTE = 2;
 
 /**
  * @brief Print one BLE payload as hex on the serial console.
@@ -336,6 +346,8 @@ void Sr900Ble::resetSession() {
   streamWaited_ = 0;
   settingsPushed_ = false;
   settingsAcked_ = false;
+  settingsSessionHandled_ = false;
+  settingsWaited_ = 0;
   handshakeDone_ = false;
   macWaited_ = 0;
   macAttempts_ = 0;
@@ -351,8 +363,19 @@ void Sr900Ble::resetSession() {
   roasterState_ = ROASTER_UNKNOWN;
   bt_ = -1;
   et_ = -1;
+  active_ = -1;
   heat_ = 0;
   fan_ = 0;
+  statusCoolingByte_ = false;
+  eventBits_ = 0;
+  lastReply_ = 0;
+  baseTempF_ = -1;
+  fwMajor_ = 0;
+  fwMinor_ = 0;
+  fwPatch_ = 0;
+  bleChip_ = 0;
+  thermistorFlag_ = 0;
+  startRefused_ = false;
   roastTimeS_ = 0;
   lastStatusMs_ = 0;
   memset(mac_, 0, sizeof(mac_));
@@ -502,14 +525,12 @@ bool Sr900Ble::sendMacRequest() {
   return writeFrame(frame, false);
 }
 
-/** @brief Write the RTA1 attestation request. */
+/** @brief Write the RTA1 attestation request with a zero payload. */
 bool Sr900Ble::sendAttest() {
   uint8_t frame[FRAME_LEN];
   newFrame(frame);
   frame[5] = 0;
   frame[6] = TYPE_ATTEST;
-  memcpy(frame + 7, mac_, 6);
-  fillRandom(frame, 13, 30);
   if (!writeFrame(frame, true)) {
     return false;
   }
@@ -534,19 +555,22 @@ bool Sr900Ble::sendStreamStart() {
   return true;
 }
 
-/** @brief Write settings for the external probe and 113–118 V. */
+/** @brief Write the current settings byte. */
 bool Sr900Ble::sendSettings() {
   uint8_t frame[FRAME_LEN];
   newFrame(frame);
-  frame[5] = SETTINGS_BYTE;
+  frame[5] = lastSettings_;
   frame[6] = TYPE_SETTINGS;
   memcpy(frame + 7, mac_, 6);
   fillRandom(frame, 13, 30);
-  Serial.printf("Push settings byte=0x%02X\n", SETTINGS_BYTE);
+  Serial.printf("Push settings byte=0x%02X\n", lastSettings_);
   if (!writeFrame(frame, true)) {
     return false;
   }
   settingsPushed_ = true;
+  settingsAcked_ = false;
+  settingsTimeout_ = false;
+  settingsWaited_ = 0;
   return true;
 }
 
@@ -587,8 +611,11 @@ bool Sr900Ble::sendFan(uint8_t level) {
  * @param coolMin Cool timer in minutes.
  * @param heat Starting heater level.
  * @param fan Starting fan level.
+ * @param autoStop Hardware auto-stop code for byte 17.
+ * @param coolFan Cooling fan level for byte 18.
  */
-bool Sr900Ble::sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan) {
+bool Sr900Ble::sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan,
+                         uint8_t autoStop, uint8_t coolFan) {
   uint8_t frame[FRAME_LEN];
   newFrame(frame);
   frame[5] = 0;
@@ -598,8 +625,8 @@ bool Sr900Ble::sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_
   frame[14] = coolMin;
   frame[15] = heat;
   frame[16] = fan;
-  frame[17] = 0;  // auto-stop off
-  frame[18] = 0;
+  frame[17] = autoStop;
+  frame[18] = coolFan;
   fillRandom(frame, 19, 30);
   return writeFrame(frame, true);
 }
@@ -719,17 +746,25 @@ void Sr900Ble::processFrame(const uint8_t *d) {
     haveToken_ = true;
     bt_ = static_cast<int16_t>(be16(d, 13));
     et_ = static_cast<int16_t>(be16(d, 15));
-    Serial.printf("MAC %02X:%02X:%02X:%02X:%02X:%02X token %02X%02X%02X%02X\n",
+    fwMajor_ = d[18];
+    fwMinor_ = d[19];
+    fwPatch_ = d[20];
+    bleChip_ = d[23];
+    thermistorFlag_ = d[24];
+    Serial.printf("MAC %02X:%02X:%02X:%02X:%02X:%02X token %02X%02X%02X%02X fw %u.%u.%u chip %u therm %u\n",
                   mac_[0], mac_[1], mac_[2], mac_[3], mac_[4], mac_[5],
-                  token_[0], token_[1], token_[2], token_[3]);
+                  token_[0], token_[1], token_[2], token_[3],
+                  fwMajor_, fwMinor_, fwPatch_, bleChip_, thermistorFlag_);
     return;
   }
   if (type == RES_STATUS) {
     fan_ = d[13];
     heat_ = d[14];
+    active_ = static_cast<int16_t>(be16(d, 15));
     bt_ = static_cast<int16_t>(be16(d, 17));
     et_ = static_cast<int16_t>(be16(d, 19));
     const uint8_t started = d[21];
+    statusCoolingByte_ = started == STATUS_COOLING_BYTE;
     if (cooling_ && started == ROASTER_ROASTING) {
       roasterState_ = ROASTER_COOLING;
     } else {
@@ -746,15 +781,45 @@ void Sr900Ble::processFrame(const uint8_t *d) {
     lastStatusMs_ = millis();
     return;
   }
-  if (type == RES_SETTINGS_ACK) {
-    settingsAcked_ = true;
-    Serial.println("Settings acknowledged");
+  if (type == RES_REPLY_28) {
+    const uint8_t code = d[5];
+    lastReply_ = static_cast<uint16_t>((static_cast<uint16_t>(type) << 8) | code);
+    if (code == REPLY28_NO_ZERO_CROSSING) {
+      eventBits_ = static_cast<uint16_t>(eventBits_ | EVENT_NO_ZERO_CROSSING);
+      Serial.println("No Zero Crossing Detected");
+    } else if (code == REPLY28_SETTINGS_ACK) {
+      settingsAcked_ = true;
+      settingsTimeout_ = false;
+      settingsWaited_ = 0;
+      Serial.println("Settings acknowledged");
+    } else {
+      Serial.printf("Reply 28 code %u\n", code);
+    }
+    return;
+  }
+  if (type == RES_REFUSED) {
+    const uint8_t code = d[5];
+    lastReply_ = static_cast<uint16_t>((static_cast<uint16_t>(type) << 8) | code);
+    if (code == REPLY40_STOP_REFUSED) {
+      eventBits_ = static_cast<uint16_t>(eventBits_ | EVENT_STOP_REFUSED);
+      Serial.println("STOP refused, additional cooling time required");
+    } else if (code == REPLY40_START_REFUSED) {
+      eventBits_ = static_cast<uint16_t>(eventBits_ | EVENT_START_REFUSED);
+      baseTempF_ = static_cast<int16_t>(be16(d, 13));
+      startRefused_ = true;
+      Serial.printf("START refused, base too hot (%d F)\n", baseTempF_);
+    } else {
+      Serial.printf("Reply 40 code %u\n", code);
+    }
     return;
   }
   if (type == RES_STARTED) {
     cooling_ = false;
     stopRequested_ = false;
     roasterState_ = ROASTER_ROASTING;
+    eventBits_ = static_cast<uint16_t>(eventBits_ & ~EVENT_START_REFUSED);
+    baseTempF_ = -1;
+    startRefused_ = false;
     return;
   }
   if (type == RES_COOLER) {
@@ -766,6 +831,7 @@ void Sr900Ble::processFrame(const uint8_t *d) {
     cooling_ = false;
     stopRequested_ = false;
     roasterState_ = ROASTER_IDLE;
+    eventBits_ = static_cast<uint16_t>(eventBits_ & ~EVENT_STOP_REFUSED);
   }
 }
 
@@ -896,6 +962,21 @@ void Sr900Ble::heartbeat() {
     Serial.println("Handshake complete");
     return;
   }
+  if (!settingsSessionHandled_ && lastStatusMs_ != 0) {
+    settingsSessionHandled_ = true;
+    if (roasterState_ == ROASTER_IDLE && !cooling_) {
+      applySettings(lastSettings_);
+    } else {
+      Serial.println("Skip settings push; roaster is not idle");
+    }
+  }
+  if (settingsPushed_ && !settingsAcked_ && !settingsTimeout_) {
+    settingsWaited_++;
+    if (settingsWaited_ >= SETTINGS_WAIT_TICKS) {
+      settingsTimeout_ = true;
+      Serial.println("Settings acknowledgement timed out");
+    }
+  }
   if (stopRequested_) {
     stopWaitedS_++;
     const uint32_t retryS = static_cast<uint32_t>(coolMin_) * 60u + STOP_RETRY_MARGIN_S;
@@ -956,14 +1037,27 @@ Sr900Status Sr900Ble::status() const {
   s.roaster_state = roasterState_;
   s.bt_f = bt_;
   s.et_f = et_;
-  s.heat = heat_;
-  s.fan = fan_;
+  s.active_f = active_;
+  s.heat_raw = heat_;
+  s.fan_raw = fan_;
+  s.heat = statusCoolingByte_ ? 0 : heat_;
+  s.fan = statusCoolingByte_ ? 0 : fan_;
   s.roast_time_s = roastTimeS_;
   s.status_seq = statusSeq_;
   s.last_status_ms = lastStatusMs_;
   s.token_fault = tokenFault_;
   s.handshake_fault = handshakeFault_;
   s.settings_timeout = settingsTimeout_;
+  s.event_bits = eventBits_;
+  s.last_reply = lastReply_;
+  s.base_temp_f = baseTempF_;
+  s.fw_major = fwMajor_;
+  s.fw_minor = fwMinor_;
+  s.fw_patch = fwPatch_;
+  s.ble_chip = bleChip_;
+  s.thermistor_flag = thermistorFlag_;
+  s.start_refused = startRefused_;
+  s.status_cooling = statusCoolingByte_;
   return s;
 }
 
@@ -1013,8 +1107,11 @@ bool Sr900Ble::setFan(uint8_t level) {
  * @param coolMin Cool timer in minutes.
  * @param heat Heater level. Zero is written as 1.
  * @param fan Fan level. Zero is written as 1.
+ * @param autoStop Hardware auto-stop code.
+ * @param coolFan Cooling fan level.
  */
-bool Sr900Ble::startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan) {
+bool Sr900Ble::startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan,
+                          uint8_t autoStop, uint8_t coolFan) {
   if (!ready()) {
     return false;
   }
@@ -1042,8 +1139,11 @@ bool Sr900Ble::startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8
   if (fan > HEAT_FAN_MAX) {
     fan = HEAT_FAN_MAX;
   }
+  if (coolFan > HEAT_FAN_MAX) {
+    coolFan = HEAT_FAN_MAX;
+  }
   coolMin_ = coolMin;
-  if (!sendStart(roastMin, coolMin, heat, fan)) {
+  if (!sendStart(roastMin, coolMin, heat, fan, autoStop, coolFan)) {
     return false;
   }
   cooling_ = false;
@@ -1088,6 +1188,22 @@ bool Sr900Ble::stopRoast(uint8_t coolMin) {
   stopAttempts_ = 1;
   stopWaitedS_ = 0;
   return sendStop();
+}
+
+/**
+ * @brief Write settings when the roaster is idle.
+ * @param settings Validated 0x2B bitmask.
+ */
+bool Sr900Ble::applySettings(uint8_t settings) {
+  if (!ready()) {
+    return false;
+  }
+  if (cooling_ || roasterState_ == ROASTER_ROASTING || roasterState_ == ROASTER_COOLING) {
+    Serial.println("Ignore settings write while roasting or cooling");
+    return false;
+  }
+  lastSettings_ = settings;
+  return sendSettings();
 }
 
 /** @brief Drop the link and scan again. */

@@ -9,7 +9,14 @@ import sys
 import time
 from pathlib import Path
 
-from host.channels import BY_NAME, CHANNELS, WRITABLE_FIELDS
+from host.channels import (
+    AUTO_STOP_CODES,
+    BY_NAME,
+    CHANNELS,
+    WRITABLE_DEFAULTS,
+    WRITABLE_FIELDS,
+    settings_mask_valid,
+)
 from protocol.layout import load_command, load_telemetry, pack, unpack
 
 COMMAND_HZ = 50
@@ -49,12 +56,16 @@ class Link:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("0.0.0.0", 0))
         self._sock.setblocking(False)
-        self._desired = {field: 0 for field in WRITABLE_FIELDS}
+        self._desired = {field: WRITABLE_DEFAULTS.get(field, 0) for field in WRITABLE_FIELDS}
         self._values: dict[str, int | None] = {}
         for channel in CHANNELS:
-            self._values[channel.name] = 0 if channel.writable else None
+            if channel.writable and channel.field is not None:
+                self._values[channel.name] = self._desired[channel.field]
+            else:
+                self._values[channel.name] = None
         self._cycle = 0
         self._seq = 0
+        self._last_telemetry_mono: float | None = None
         self._resolved: tuple[str, int] | None = None
         self._resolved_at = 0.0
         self._running = False
@@ -78,6 +89,12 @@ class Link:
     def snapshot(self) -> dict[str, int | None]:
         return dict(self._values)
 
+    def telemetry_age_ms(self) -> int | None:
+        """Milliseconds since the last valid telemetry packet, or None if none arrived."""
+        if self._last_telemetry_mono is None:
+            return None
+        return max(0, int((time.monotonic() - self._last_telemetry_mono) * 1000))
+
     def set_writable(self, name: str, value: int) -> None:
         channel = BY_NAME.get(name)
         if channel is None or not channel.writable or channel.field is None:
@@ -88,6 +105,10 @@ class Link:
             raise ValueError(f"{name} is below {channel.minimum}")
         if channel.maximum is not None and value > channel.maximum:
             raise ValueError(f"{name} is above {channel.maximum}")
+        if channel.field == "auto_stop_code" and value not in AUTO_STOP_CODES:
+            raise ValueError(f"{name} is not a valid auto-stop code")
+        if channel.field == "settings" and not settings_mask_valid(value):
+            raise ValueError(f"{name} is not a valid settings mask")
         self._desired[channel.field] = value
         self._values[name] = value
 
@@ -112,6 +133,7 @@ class Link:
                 self._values[field.name] = fields[field.name]
         fb = fields["control_loopback_fb"]
         self._values["control_loopback_latency_cycles"] = (self._cycle - fb) & 0xFFFFFFFF
+        self._last_telemetry_mono = time.monotonic()
         return True
 
     async def start(self) -> None:

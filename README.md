@@ -39,5 +39,7 @@ python -m host --bridge 127.0.0.1 --port 9050
 
 The fake bridge starts roasting when `mode.cmd` is roast. Raising `heat.cmd`
 raises bean and environment temperature. Raising `fan.cmd` cools them. Cool
-forces fan 3, and `roast_min` / `cool_min` end the roast the same way the
+uses `cool_fan.cmd`, and `roast_min` / `cool_min` end the roast the same way the
 roaster timers do. Stop behaves the same way as the firmware command.
+Pass `--refuse-start`, `--refuse-stop`, `--zero-crossing`, or
+`--settings-timeout` to exercise the dashboard warning banners.

@@ -84,8 +84,17 @@ static constexpr uint16_t FAULT_HANDSHAKE = 1u << 4;
 static constexpr uint16_t FAULT_LOCAL_COOL = 1u << 5;
 /** @brief The last accepted command had a field outside its range. */
 static constexpr uint16_t FAULT_CMD_RANGE = 1u << 6;
-/** @brief Settings acknowledgement timed out; handshake continued. */
+/** @brief Settings acknowledgement timed out. */
 static constexpr uint16_t FAULT_SETTINGS_TIMEOUT = 1u << 7;
+/** @brief Reply 28 reported no zero crossing. Latched until reconnect. */
+static constexpr uint16_t FAULT_NO_ZERO_CROSSING = 1u << 8;
+
+/** @brief Reply 40 refused START because the base is too hot. */
+static constexpr uint16_t EVENT_START_REFUSED = 1u << 0;
+/** @brief Reply 40 refused STOP because more cooling is required. */
+static constexpr uint16_t EVENT_STOP_REFUSED = 1u << 1;
+/** @brief Reply 28 reported no zero crossing. Latched until reconnect. */
+static constexpr uint16_t EVENT_NO_ZERO_CROSSING = 1u << 2;
 
 /** @brief Highest heater or fan level the roaster accepts. */
 static constexpr uint8_t HEAT_FAN_MAX = 9;
@@ -99,5 +108,13 @@ static constexpr uint8_t MAX_ROAST_MIN = 15;
 static constexpr uint8_t DEFAULT_COOL_MIN = 4;
 /** @brief Longest cool time accepted by the firmware. */
 static constexpr uint8_t MAX_COOL_MIN = 15;
-/** @brief Fan level written after COOL_DN, matching the roaster's own cool cycle. */
+/** @brief Fan level written after COOL_DN when the command does not override it. */
 static constexpr uint8_t COOL_FAN_LEVEL = 3;
+/** @brief Default 0x2B settings: external probe and above 118 V. */
+static constexpr uint8_t DEFAULT_SETTINGS = 68;
+/** @brief Bits allowed in the settings mask. */
+static constexpr uint8_t SETTINGS_VALID_MASK = 0x4F;
+/** @brief Voltage bits inside the settings mask. Exactly one must be set. */
+static constexpr uint8_t SETTINGS_VOLTAGE_MASK = 0x07;
+/** @brief Settings acknowledgement wait, in heartbeats. */
+static constexpr uint8_t SETTINGS_WAIT_TICKS = 4;

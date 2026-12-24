@@ -1,6 +1,6 @@
 # telemetry
-# packet_bytes: 41
-# version: 2
+# packet_bytes: 53
+# version: 4
 # type: 2
 # endian: little
 # packet_crc: crc32 over every byte before the crc32 field
@@ -21,7 +21,15 @@
 27     1    u8   readonly  fan
 28     2    u16  readonly  roast_time_s
 30     2    u16  readonly  status_age_ms
-32     1    u8   readonly  phone_connected
-33     2    u16  readonly  fault_bits
-35     2    u16  readonly  rx_crc_errors
-37     4    u32  trailer   crc32
+32     2    u16  readonly  fault_bits
+34     2    u16  readonly  rx_crc_errors
+36     2    i16  readonly  active_f
+38     2    u16  readonly  event_bits
+40     2    u16  readonly  last_reply
+42     2    i16  readonly  base_temp_f
+44     1    u8   readonly  fw_major
+45     1    u8   readonly  fw_minor
+46     1    u8   readonly  fw_patch
+47     1    u8   readonly  ble_chip
+48     1    u8   readonly  thermistor_flag
+49     4    u32  trailer   crc32

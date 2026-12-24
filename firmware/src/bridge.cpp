@@ -44,6 +44,14 @@ struct Intent {
   uint8_t roast_min = 0;
   /** @brief Cool timer in minutes. */
   uint8_t cool_min = 0;
+  /** @brief Hardware auto-stop code written into START. */
+  uint8_t auto_stop_code = 0;
+  /** @brief Cooling fan written into START and after COOL_DN. */
+  uint8_t cool_fan = COOL_FAN_LEVEL;
+  /** @brief Validated 0x2B settings mask. */
+  uint8_t settings = DEFAULT_SETTINGS;
+  /** @brief One-shot settings apply counter. */
+  uint8_t settings_seq = 0;
 };
 
 /** @brief Next BLE write. */
@@ -72,6 +80,12 @@ bool g_resync = false;
 uint32_t g_seenCommandGen = 0;
 /** @brief Desired state from the last command that changed a relevant field. */
 Intent g_intent{};
+/** @brief settings_seq already applied or ignored. */
+uint8_t g_seenSettingsSeq = 0;
+/** @brief True after the first accepted command has seeded settings_seq. */
+bool g_haveSettingsSeq = false;
+/** @brief A settings write is waiting for idle. */
+bool g_needSettings = false;
 
 /**
  * @brief Clamp a timer, treating 0 as the default.
@@ -100,6 +114,10 @@ Intent intentFrom(const Command &cmd) {
   intent.fan = cmd.fan;
   intent.roast_min = clampTimer(cmd.roast_min, DEFAULT_ROAST_MIN, MAX_ROAST_MIN);
   intent.cool_min = clampTimer(cmd.cool_min, DEFAULT_COOL_MIN, MAX_COOL_MIN);
+  intent.auto_stop_code = cmd.auto_stop_code;
+  intent.cool_fan = cmd.cool_fan;
+  intent.settings = cmd.settings;
+  intent.settings_seq = cmd.settings_seq;
   return intent;
 }
 
@@ -110,7 +128,8 @@ Intent intentFrom(const Command &cmd) {
  */
 bool sameIntent(const Intent &a, const Intent &b) {
   return a.mode == b.mode && a.heat == b.heat && a.fan == b.fan &&
-         a.roast_min == b.roast_min && a.cool_min == b.cool_min;
+         a.roast_min == b.roast_min && a.cool_min == b.cool_min &&
+         a.auto_stop_code == b.auto_stop_code && a.cool_fan == b.cool_fan;
 }
 
 /**
@@ -297,7 +316,7 @@ void issueCoolSequence(uint32_t now) {
     return;
   }
   if (g_pending == PendingWrite::CoolHeat) {
-    if (statusKnown(st) && st.heat == 0) {
+    if (statusKnown(st) && st.heat_raw == 0) {
       g_pending = PendingWrite::CoolFan;
       return;
     }
@@ -308,11 +327,12 @@ void issueCoolSequence(uint32_t now) {
     return;
   }
   if (g_pending == PendingWrite::CoolFan) {
-    if (statusKnown(st) && st.fan == COOL_FAN_LEVEL) {
+    const uint8_t coolFan = g_haveIntent ? g_intent.cool_fan : COOL_FAN_LEVEL;
+    if (statusKnown(st) && st.fan_raw == coolFan) {
       g_pending = PendingWrite::None;
       return;
     }
-    if (g_sr900.setFan(COOL_FAN_LEVEL)) {
+    if (g_sr900.setFan(coolFan)) {
       g_pending = PendingWrite::None;
       markWrite(now);
     }
@@ -359,7 +379,8 @@ void applyPending(uint32_t now) {
     }
     uint8_t heat = g_intent.heat < START_LEVEL_MIN ? START_LEVEL_MIN : g_intent.heat;
     uint8_t fan = g_intent.fan < START_LEVEL_MIN ? START_LEVEL_MIN : g_intent.fan;
-    if (g_sr900.startRoast(g_intent.roast_min, g_intent.cool_min, heat, fan)) {
+    if (g_sr900.startRoast(g_intent.roast_min, g_intent.cool_min, heat, fan,
+                           g_intent.auto_stop_code, g_intent.cool_fan)) {
       g_startIssued = true;
       // START cannot carry 0. Queue the real intent so heat/fan 0 is written
       // once the roaster reports roasting.
@@ -466,6 +487,9 @@ void bridgeBegin() {
   g_resync = false;
   g_seenCommandGen = 0;
   g_intent = Intent{};
+  g_seenSettingsSeq = 0;
+  g_haveSettingsSeq = false;
+  g_needSettings = false;
 }
 
 /** @brief Start emergency cool from the board button. */
@@ -492,11 +516,29 @@ void bridgeLoop() {
     g_bleReady = true;
   }
 
+  if (st.start_refused) {
+    g_startIssued = false;
+    if (g_pending == PendingWrite::Start) {
+      g_pending = PendingWrite::None;
+    }
+  }
+
   if (link.have_command && link.command_gen != g_seenCommandGen) {
     g_seenCommandGen = link.command_gen;
     const Intent next = intentFrom(link.last_command);
     if (!g_haveIntent || !sameIntent(next, g_intent)) {
       acceptIntent(next, st);
+    } else {
+      g_intent.settings = next.settings;
+      g_intent.settings_seq = next.settings_seq;
+      g_intent.cool_fan = next.cool_fan;
+    }
+    if (!g_haveSettingsSeq) {
+      g_haveSettingsSeq = true;
+      g_seenSettingsSeq = next.settings_seq;
+    } else if (next.settings_seq != g_seenSettingsSeq) {
+      g_seenSettingsSeq = next.settings_seq;
+      g_needSettings = true;
     }
   }
 
@@ -507,6 +549,17 @@ void bridgeLoop() {
   }
   if (ready) {
     applyPending(now);
+  }
+  if (ready && g_needSettings && writeDue(now)) {
+    if (st.roaster_state == ROASTER_IDLE && !st.status_cooling) {
+      if (g_sr900.applySettings(g_intent.settings)) {
+        g_needSettings = false;
+        markWrite(now);
+      }
+    } else if (st.roaster_state == ROASTER_ROASTING || st.roaster_state == ROASTER_COOLING ||
+               st.status_cooling) {
+      g_needSettings = false;
+    }
   }
 }
 
@@ -526,6 +579,15 @@ void bridgeFillTelemetry(Telemetry *pkt) {
   out.et_f = st.et_f;
   out.heat = st.heat;
   out.fan = st.fan;
+  out.active_f = st.active_f;
+  out.event_bits = st.event_bits;
+  out.last_reply = st.last_reply;
+  out.base_temp_f = st.base_temp_f;
+  out.fw_major = st.fw_major;
+  out.fw_minor = st.fw_minor;
+  out.fw_patch = st.fw_patch;
+  out.ble_chip = st.ble_chip;
+  out.thermistor_flag = st.thermistor_flag;
   out.roast_time_s = st.roast_time_s;
   if (st.last_status_ms == 0) {
     out.status_age_ms = 65535;
@@ -533,7 +595,6 @@ void bridgeFillTelemetry(Telemetry *pkt) {
     const uint32_t age = millis() - st.last_status_ms;
     out.status_age_ms = age > 65535u ? 65535u : static_cast<uint16_t>(age);
   }
-  out.phone_connected = 0;
   uint16_t faults = 0;
   if (g_watchdog) {
     faults |= FAULT_WATCHDOG;
@@ -556,6 +617,9 @@ void bridgeFillTelemetry(Telemetry *pkt) {
   faults |= link.cmd_range_fault;
   if (st.settings_timeout) {
     faults |= FAULT_SETTINGS_TIMEOUT;
+  }
+  if (st.event_bits & EVENT_NO_ZERO_CROSSING) {
+    faults |= FAULT_NO_ZERO_CROSSING;
   }
   out.fault_bits = faults;
   out.rx_crc_errors = link.rx_crc_errors;

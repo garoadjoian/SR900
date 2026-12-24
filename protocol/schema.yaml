@@ -4,7 +4,7 @@
 # Layout fingerprints: protocol/CRC.command, protocol/CRC.telemetry
 
 protocol:
-  version: 2
+  version: 4
   endian: little
   magic: SR
   crc: crc32
@@ -58,6 +58,20 @@ command:
   - name: flags
     type: u8
     role: writable
+  - name: auto_stop_code
+    type: u8
+    role: writable
+  - name: cool_fan
+    type: u8
+    role: writable
+    min: 0
+    max: 9
+  - name: settings
+    type: u8
+    role: writable
+  - name: settings_seq
+    type: u8
+    role: writable
 
 telemetry:
   - name: control_loopback_fb
@@ -90,14 +104,38 @@ telemetry:
   - name: status_age_ms
     type: u16
     role: readonly
-  - name: phone_connected
-    type: u8
-    role: readonly
   - name: fault_bits
     type: u16
     role: readonly
   - name: rx_crc_errors
     type: u16
+    role: readonly
+  - name: active_f
+    type: i16
+    role: readonly
+  - name: event_bits
+    type: u16
+    role: readonly
+  - name: last_reply
+    type: u16
+    role: readonly
+  - name: base_temp_f
+    type: i16
+    role: readonly
+  - name: fw_major
+    type: u8
+    role: readonly
+  - name: fw_minor
+    type: u8
+    role: readonly
+  - name: fw_patch
+    type: u8
+    role: readonly
+  - name: ble_chip
+    type: u8
+    role: readonly
+  - name: thermistor_flag
+    type: u8
     role: readonly
 
 trailer:

@@ -7,7 +7,7 @@
 #include <string.h>
 
 static constexpr uint16_t PROTOCOL_MAGIC = 0x5253;  // 'S','R' little-endian
-static constexpr uint8_t PROTOCOL_VERSION = 2;
+static constexpr uint8_t PROTOCOL_VERSION = 4;
 static constexpr uint8_t PKT_TYPE_COMMAND = 1;
 static constexpr uint8_t PKT_TYPE_TELEMETRY = 2;
 
@@ -59,11 +59,15 @@ struct Command {
   uint8_t roast_min;
   uint8_t cool_min;
   uint8_t flags;
+  uint8_t auto_stop_code;
+  uint8_t cool_fan;
+  uint8_t settings;
+  uint8_t settings_seq;
   uint32_t crc32;
 };
 #pragma pack(pop)
 
-static_assert(sizeof(Command) == 26,
+static_assert(sizeof(Command) == 30,
               "Command packet size mismatch");
 
 #pragma pack(push, 1)
@@ -83,18 +87,26 @@ struct Telemetry {
   uint8_t fan;
   uint16_t roast_time_s;
   uint16_t status_age_ms;
-  uint8_t phone_connected;
   uint16_t fault_bits;
   uint16_t rx_crc_errors;
+  int16_t active_f;
+  uint16_t event_bits;
+  uint16_t last_reply;
+  int16_t base_temp_f;
+  uint8_t fw_major;
+  uint8_t fw_minor;
+  uint8_t fw_patch;
+  uint8_t ble_chip;
+  uint8_t thermistor_flag;
   uint32_t crc32;
 };
 #pragma pack(pop)
 
-static_assert(sizeof(Telemetry) == 41,
+static_assert(sizeof(Telemetry) == 53,
               "Telemetry packet size mismatch");
 
-static constexpr size_t COMMAND_PACKET_LEN = 26;
-static constexpr uint32_t COMMAND_LAYOUT_CRC = 0x1B24D50Eu;
+static constexpr size_t COMMAND_PACKET_LEN = 30;
+static constexpr uint32_t COMMAND_LAYOUT_CRC = 0xD8BE170Fu;
 
 inline bool decode_command(const uint8_t *buf, size_t len, Command *out) {
   if (len != COMMAND_PACKET_LEN || out == nullptr) {
@@ -103,11 +115,11 @@ inline bool decode_command(const uint8_t *buf, size_t len, Command *out) {
   if (buf[0] != 'S' || buf[1] != 'R') {
     return false;
   }
-  if (buf[2] != 2 || buf[3] != 1) {
+  if (buf[2] != 4 || buf[3] != 1) {
     return false;
   }
-  const uint32_t got_crc = protocol_get_u32(buf + 22);
-  if (got_crc != protocol_crc32(buf, 22)) {
+  const uint32_t got_crc = protocol_get_u32(buf + 26);
+  if (got_crc != protocol_crc32(buf, 26)) {
     return false;
   }
   const uint32_t got_layout = protocol_get_u32(buf + 8);
@@ -123,17 +135,17 @@ inline size_t encode_command(Command pkt, uint8_t *buf, size_t cap) {
     return 0;
   }
   pkt.magic = PROTOCOL_MAGIC;
-  pkt.version = 2;
+  pkt.version = 4;
   pkt.type = 1;
   pkt.layout_crc = COMMAND_LAYOUT_CRC;
   memcpy(buf, &pkt, COMMAND_PACKET_LEN);
-  const uint32_t crc = protocol_crc32(buf, 22);
-  protocol_put_u32(buf + 22, crc);
+  const uint32_t crc = protocol_crc32(buf, 26);
+  protocol_put_u32(buf + 26, crc);
   return COMMAND_PACKET_LEN;
 }
 
-static constexpr size_t TELEMETRY_PACKET_LEN = 41;
-static constexpr uint32_t TELEMETRY_LAYOUT_CRC = 0x5F10ACEFu;
+static constexpr size_t TELEMETRY_PACKET_LEN = 53;
+static constexpr uint32_t TELEMETRY_LAYOUT_CRC = 0xD09AB190u;
 
 inline bool decode_telemetry(const uint8_t *buf, size_t len, Telemetry *out) {
   if (len != TELEMETRY_PACKET_LEN || out == nullptr) {
@@ -142,11 +154,11 @@ inline bool decode_telemetry(const uint8_t *buf, size_t len, Telemetry *out) {
   if (buf[0] != 'S' || buf[1] != 'R') {
     return false;
   }
-  if (buf[2] != 2 || buf[3] != 2) {
+  if (buf[2] != 4 || buf[3] != 2) {
     return false;
   }
-  const uint32_t got_crc = protocol_get_u32(buf + 37);
-  if (got_crc != protocol_crc32(buf, 37)) {
+  const uint32_t got_crc = protocol_get_u32(buf + 49);
+  if (got_crc != protocol_crc32(buf, 49)) {
     return false;
   }
   const uint32_t got_layout = protocol_get_u32(buf + 8);
@@ -162,11 +174,11 @@ inline size_t encode_telemetry(Telemetry pkt, uint8_t *buf, size_t cap) {
     return 0;
   }
   pkt.magic = PROTOCOL_MAGIC;
-  pkt.version = 2;
+  pkt.version = 4;
   pkt.type = 2;
   pkt.layout_crc = TELEMETRY_LAYOUT_CRC;
   memcpy(buf, &pkt, TELEMETRY_PACKET_LEN);
-  const uint32_t crc = protocol_crc32(buf, 37);
-  protocol_put_u32(buf + 37, crc);
+  const uint32_t crc = protocol_crc32(buf, 49);
+  protocol_put_u32(buf + 49, crc);
   return TELEMETRY_PACKET_LEN;
 }

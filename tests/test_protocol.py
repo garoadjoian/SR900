@@ -25,6 +25,10 @@ COMMAND_VALUES = {
     "roast_min": 15,
     "cool_min": 4,
     "flags": 0,
+    "auto_stop_code": 9,
+    "cool_fan": 3,
+    "settings": 66,
+    "settings_seq": 1,
 }
 
 TELEMETRY_VALUES = {
@@ -38,9 +42,17 @@ TELEMETRY_VALUES = {
     "fan": 4,
     "roast_time_s": 90,
     "status_age_ms": 120,
-    "phone_connected": 0,
     "fault_bits": 0,
     "rx_crc_errors": 0,
+    "active_f": 348,
+    "event_bits": 0,
+    "last_reply": 0,
+    "base_temp_f": -1,
+    "fw_major": 2,
+    "fw_minor": 6,
+    "fw_patch": 6,
+    "ble_chip": 32,
+    "thermistor_flag": 1,
 }
 
 
@@ -77,6 +89,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("struct Command", header)
         self.assertIn("struct Telemetry", header)
         self.assertIn("uint8_t heat;", header)
+        self.assertIn("uint8_t auto_stop_code;", header)
+        self.assertIn("int16_t active_f;", header)
 
     def test_listings_match_schema_field_order(self) -> None:
         schema = gen_protocol.load_schema(PROTOCOL / "schema.yaml")
@@ -86,18 +100,20 @@ class ProtocolTests(unittest.TestCase):
         telemetry_names = [field["name"] for field in schema["header"] + schema["telemetry"] + schema["trailer"]]
         self.assertEqual([field.name for field in command.fields], command_names)
         self.assertEqual([field.name for field in telemetry.fields], telemetry_names)
-        self.assertEqual(command.packet_bytes, 26)
-        self.assertEqual(telemetry.packet_bytes, 41)
-        self.assertEqual(command.version, 2)
-        self.assertEqual(telemetry.version, 2)
+        self.assertEqual(command.packet_bytes, 30)
+        self.assertEqual(telemetry.packet_bytes, 53)
+        self.assertEqual(command.version, 4)
+        self.assertEqual(telemetry.version, 4)
 
     def test_command_round_trip(self) -> None:
         layout = load_command()
         packet = pack(layout, COMMAND_VALUES, seq=7)
         fields = unpack(layout, packet)
-        self.assertEqual(len(packet), 26)
+        self.assertEqual(len(packet), 30)
         self.assertEqual(fields["seq"], 7)
         self.assertEqual(fields["heat"], 5)
+        self.assertEqual(fields["auto_stop_code"], 9)
+        self.assertEqual(fields["settings"], 66)
         self.assertEqual(fields["layout_crc"], layout.layout_crc)
         self.assertEqual(fields["crc32"], zlib.crc32(packet[:-4]) & 0xFFFFFFFF)
 
@@ -106,12 +122,15 @@ class ProtocolTests(unittest.TestCase):
         values = dict(TELEMETRY_VALUES)
         values["bt_f"] = -1
         values["et_f"] = -1
+        values["active_f"] = -1
         packet = pack(layout, values, seq=1)
         fields = unpack(layout, packet)
-        self.assertEqual(len(packet), 41)
+        self.assertEqual(len(packet), 53)
         self.assertEqual(fields["bt_f"], -1)
         self.assertEqual(fields["et_f"], -1)
+        self.assertEqual(fields["active_f"], -1)
         self.assertEqual(fields["status_seq"], 9)
+        self.assertEqual(fields["ble_chip"], 32)
 
     def test_rejects_bad_length_magic_version_crc_and_layout(self) -> None:
         layout = load_command()
@@ -126,7 +145,7 @@ class ProtocolTests(unittest.TestCase):
             unpack(layout, bytes(bad_magic))
 
         bad_version = bytearray(packet)
-        bad_version[2] = 1
+        bad_version[2] = 2
         with self.assertRaisesRegex(ValueError, "bad header"):
             unpack(layout, bytes(bad_version))
 

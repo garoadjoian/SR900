@@ -29,9 +29,17 @@ TELEMETRY_DEFAULTS = {
     "fan": 4,
     "roast_time_s": 90,
     "status_age_ms": 120,
-    "phone_connected": 0,
     "fault_bits": 0,
     "rx_crc_errors": 0,
+    "active_f": 348,
+    "event_bits": 0,
+    "last_reply": 0,
+    "base_temp_f": -1,
+    "fw_major": 2,
+    "fw_minor": 6,
+    "fw_patch": 6,
+    "ble_chip": 32,
+    "thermistor_flag": 1,
 }
 
 
@@ -80,8 +88,28 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
 
     def test_catalog_matches_listings(self) -> None:
         names = [item["name"] for item in catalog()]
-        self.assertEqual(writable_field_names(), ["mode", "heat", "fan", "roast_min", "cool_min", "flags"])
+        self.assertEqual(
+            writable_field_names(),
+            [
+                "mode",
+                "heat",
+                "fan",
+                "roast_min",
+                "cool_min",
+                "flags",
+                "auto_stop_code",
+                "cool_fan",
+                "settings",
+                "settings_seq",
+            ],
+        )
+        self.assertIn("et_f", names)
+        self.assertIn("active_f", names)
+        self.assertNotIn("chaff_f", names)
+        self.assertNotIn("flags.cmd", names)
         for field in writable_field_names():
+            if field == "flags":
+                continue
             self.assertIn(f"{field}.cmd", names)
         for field in telemetry_field_names():
             self.assertIn(field, names)
@@ -112,8 +140,12 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.link.ingest(packet))
         snap = self.link.snapshot()
         self.assertEqual(snap["bt_f"], 350)
+        self.assertEqual(snap["active_f"], 348)
+        self.assertEqual(snap["et_f"], 410)
         self.assertEqual(snap["heat"], 5)
         self.assertEqual(snap["heat.cmd"], 0)
+        self.assertEqual(snap["settings.cmd"], 68)
+        self.assertEqual(snap["cool_fan.cmd"], 3)
         self.assertEqual(snap["control_loopback_fb"], 1)
         self.assertEqual(snap["control_loopback_latency_cycles"], 0)
 
@@ -145,10 +177,30 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             self.link.set_writable("heat.cmd", 12)
         self.link.set_writable("heat.cmd", 6)
         self.assertEqual(self.link.snapshot()["heat.cmd"], 6)
+        with self.assertRaises(ValueError):
+            self.link.set_writable("auto_stop_code.cmd", 5)
+        with self.assertRaises(ValueError):
+            self.link.set_writable("settings.cmd", 64)
+        self.link.set_writable("settings.cmd", 68)
+        self.assertEqual(self.link.snapshot()["settings.cmd"], 68)
 
     def test_bad_telemetry_is_ignored(self) -> None:
         self.assertFalse(self.link.ingest(b"nope"))
         self.assertIsNone(self.link.snapshot()["bt_f"])
+        self.assertIsNone(self.link.telemetry_age_ms())
+
+    def test_telemetry_age_tracks_fresh_packets(self) -> None:
+        self.assertIsNone(self.link.telemetry_age_ms())
+        self.assertTrue(
+            self.link.ingest(pack(load_telemetry(), TELEMETRY_DEFAULTS, seq=1))
+        )
+        age = self.link.telemetry_age_ms()
+        self.assertIsNotNone(age)
+        self.assertLess(age or 0, 200)
+        time.sleep(0.05)
+        later = self.link.telemetry_age_ms()
+        self.assertIsNotNone(later)
+        self.assertGreaterEqual(later or 0, 40)
 
     async def test_csv_row_per_command(self) -> None:
         await self.link.stop()
@@ -162,6 +214,9 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(lines), 3)
             self.assertIn("control_loopback_latency_cycles", lines[0])
             self.assertIn("status_seq", lines[0])
+            self.assertIn("active_f", lines[0])
+            self.assertIn("et_f", lines[0])
+            self.assertNotIn("chaff_f", lines[0])
 
     async def test_set_command_is_in_the_next_packet(self) -> None:
         self.link.set_writable("heat.cmd", 7)
