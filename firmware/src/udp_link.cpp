@@ -28,9 +28,32 @@ uint32_t g_telemSeq = 0;
 /** @brief Accepted-command state copied into telemetry. */
 UdpLinkState g_state{};
 
+/** @brief Last settings mask that passed the 0x4F / voltage check. */
+uint8_t g_lastValidSettings = DEFAULT_SETTINGS;
+/** @brief Last auto-stop code that the roaster accepts. */
+uint8_t g_lastValidAutoStop = 0;
+
 /** @brief Count a packet that failed length, header, or CRC checks. */
 void noteDrop() {
   g_state.rx_crc_errors++;
+}
+
+/** @brief True for the Roast-Tech auto-stop codes written into START byte 17. */
+bool autoStopAllowed(uint8_t code) {
+  return code == 0 || code == 6 || code == 7 || code == 8 || code == 9 || code == 16 ||
+         code == 17;
+}
+
+/**
+ * @brief True when @p settings uses only 0x4F bits and exactly one voltage bit.
+ * @param settings Command settings mask.
+ */
+bool settingsMaskValid(uint8_t settings) {
+  if ((settings & static_cast<uint8_t>(~SETTINGS_VALID_MASK)) != 0) {
+    return false;
+  }
+  const uint8_t voltage = static_cast<uint8_t>(settings & SETTINGS_VOLTAGE_MASK);
+  return voltage == 1 || voltage == 2 || voltage == 4;
 }
 
 /**
@@ -52,7 +75,7 @@ bool pollOnePacket() {
     return false;
   }
 
-  uint8_t buf[64];
+  uint8_t buf[COMMAND_PACKET_LEN];
   const int n = g_udp.read(buf, sizeof(buf));
   if (n <= 0) {
     noteDrop();
@@ -85,6 +108,22 @@ bool pollOnePacket() {
   if (cmd.cool_min > MAX_COOL_MIN) {
     rangeFault = true;
     cmd.cool_min = MAX_COOL_MIN;
+  }
+  if (cmd.cool_fan > HEAT_FAN_MAX) {
+    rangeFault = true;
+    cmd.cool_fan = HEAT_FAN_MAX;
+  }
+  if (!autoStopAllowed(cmd.auto_stop_code)) {
+    rangeFault = true;
+    cmd.auto_stop_code = g_lastValidAutoStop;
+  } else {
+    g_lastValidAutoStop = cmd.auto_stop_code;
+  }
+  if (!settingsMaskValid(cmd.settings)) {
+    rangeFault = true;
+    cmd.settings = g_lastValidSettings;
+  } else {
+    g_lastValidSettings = cmd.settings;
   }
 
   const IPAddress ip = g_udp.remoteIP();

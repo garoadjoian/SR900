@@ -1,6 +1,6 @@
 # command
-# packet_bytes: 26
-# version: 2
+# packet_bytes: 30
+# version: 4
 # type: 1
 # endian: little
 # packet_crc: crc32 over every byte before the crc32 field
@@ -18,4 +18,8 @@
 19     1    u8   writable  roast_min
 20     1    u8   writable  cool_min
 21     1    u8   writable  flags
-22     4    u32  trailer   crc32
+22     1    u8   writable  auto_stop_code
+23     1    u8   writable  cool_fan
+24     1    u8   writable  settings
+25     1    u8   writable  settings_seq
+26     4    u32  trailer   crc32

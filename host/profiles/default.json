@@ -1,0 +1,26 @@
+{
+  "name": "SR900 default",
+  "builtin": true,
+  "placeholder_points": false,
+  "notes": "Phase ranges are Garo's Roast-Tech values. Target-line bean temperatures are Garo's minute-by-minute curve. Heat and fan were not provided with that curve.",
+  "phases": {
+    "drying": { "low_f": 200, "high_f": 322 },
+    "maillard": { "low_f": 322, "high_f": 400 },
+    "development": { "low_f": 400, "high_f": 500 }
+  },
+  "points": [
+    { "t_s": 0, "bean_f": 72 },
+    { "t_s": 60, "bean_f": 142 },
+    { "t_s": 120, "bean_f": 208 },
+    { "t_s": 180, "bean_f": 254 },
+    { "t_s": 240, "bean_f": 291 },
+    { "t_s": 300, "bean_f": 324 },
+    { "t_s": 360, "bean_f": 353 },
+    { "t_s": 420, "bean_f": 378 },
+    { "t_s": 480, "bean_f": 400 },
+    { "t_s": 540, "bean_f": 419 },
+    { "t_s": 600, "bean_f": 433 },
+    { "t_s": 660, "bean_f": 444 },
+    { "t_s": 720, "bean_f": 453 }
+  ]
+}

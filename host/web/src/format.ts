@@ -17,7 +17,9 @@ export function formatValue(channel: Channel | undefined, value: number | null |
 }
 
 export function unitFor(name: string): string {
-  if (name === "bt_f" || name === "et_f") return "°F";
+  if (name === "bt_f" || name === "et_f" || name === "active_f" || name === "base_temp_f") {
+    return "°F";
+  }
   if (name === "roast_time_s" || name === "status_age_ms") return name === "status_age_ms" ? "ms" : "s";
   if (name === "control_loopback_latency_cycles") return "cyc";
   return "";

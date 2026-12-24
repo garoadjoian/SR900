@@ -1,0 +1,47 @@
+{
+  "name": "Example roast",
+  "phases": {
+    "drying": {
+      "low_f": 200,
+      "high_f": 322
+    },
+    "maillard": {
+      "low_f": 322,
+      "high_f": 400
+    },
+    "development": {
+      "low_f": 400,
+      "high_f": 500
+    }
+  },
+  "points": [
+    {
+      "t_s": 0,
+      "bean_f": 200
+    },
+    {
+      "t_s": 60,
+      "bean_f": 250
+    },
+    {
+      "t_s": 180,
+      "bean_f": 322
+    },
+    {
+      "t_s": 300,
+      "bean_f": 360
+    },
+    {
+      "t_s": 420,
+      "bean_f": 400
+    },
+    {
+      "t_s": 540,
+      "bean_f": 430
+    },
+    {
+      "t_s": 660,
+      "bean_f": 450
+    }
+  ]
+}

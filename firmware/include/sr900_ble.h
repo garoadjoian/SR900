@@ -26,12 +26,38 @@ struct Sr900Status {
   uint8_t roaster_state = ROASTER_UNKNOWN;
   /** @brief Bean temperature in °F, or -1 when unknown. */
   int16_t bt_f = -1;
-  /** @brief Inlet temperature in °F, or -1 when unknown. */
+  /** @brief Chaff / inlet temperature in °F, or -1 when unknown. */
   int16_t et_f = -1;
-  /** @brief Heater level last reported by the roaster. */
+  /** @brief Active probe temperature in °F, or -1 when unknown. */
+  int16_t active_f = -1;
+  /** @brief Heater level reported to the host. Zero while status byte 21 is 2. */
   uint8_t heat = 0;
-  /** @brief Fan level last reported by the roaster. */
+  /** @brief Fan level reported to the host. Zero while status byte 21 is 2. */
   uint8_t fan = 0;
+  /** @brief Raw heater level from the last status frame, used by the bridge. */
+  uint8_t heat_raw = 0;
+  /** @brief Raw fan level from the last status frame, used by the bridge. */
+  uint8_t fan_raw = 0;
+  /** @brief Refusal and hardware event bits. */
+  uint16_t event_bits = 0;
+  /** @brief Latest reply 28 or 40 packed as (type << 8) | code. */
+  uint16_t last_reply = 0;
+  /** @brief Base temperature from a START refusal, or -1 when none is active. */
+  int16_t base_temp_f = -1;
+  /** @brief Roaster firmware major from reply 39. */
+  uint8_t fw_major = 0;
+  /** @brief Roaster firmware minor from reply 39. */
+  uint8_t fw_minor = 0;
+  /** @brief Roaster firmware patch from reply 39. */
+  uint8_t fw_patch = 0;
+  /** @brief BLE chip id from reply 39. */
+  uint8_t ble_chip = 0;
+  /** @brief Raw thermistor flag from reply 39 byte 24. */
+  uint8_t thermistor_flag = 0;
+  /** @brief START was refused; the bridge should clear its START latch. */
+  bool start_refused = false;
+  /** @brief Status byte 21 was 2 on the last status frame. */
+  bool status_cooling = false;
   /** @brief Roast time in seconds from the last status frame. */
   uint16_t roast_time_s = 0;
   /** @brief Increments once per status frame. */
@@ -57,9 +83,11 @@ class Sr900Ble {
   Sr900Status status() const;
   bool setHeat(uint8_t level);
   bool setFan(uint8_t level);
-  bool startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan);
+  bool startRoast(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan,
+                  uint8_t autoStop, uint8_t coolFan);
   bool coolDown();
   bool stopRoast(uint8_t coolMin);
+  bool applySettings(uint8_t settings);
   void requestReconnect();
 
  private:
@@ -75,7 +103,8 @@ class Sr900Ble {
   bool sendSettings();
   bool sendHeat(uint8_t level);
   bool sendFan(uint8_t level);
-  bool sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan);
+  bool sendStart(uint8_t roastMin, uint8_t coolMin, uint8_t heat, uint8_t fan,
+                 uint8_t autoStop, uint8_t coolFan);
   bool sendCoolDn();
   bool sendStop();
   void handleNotify(const uint8_t *data, size_t len);
@@ -130,12 +159,34 @@ class Sr900Ble {
   uint8_t roasterState_ = ROASTER_UNKNOWN;
   /** @brief Last bean temperature, °F. -1 until a frame carries one. */
   int16_t bt_ = -1;
-  /** @brief Last inlet temperature, °F. -1 until a frame carries one. */
+  /** @brief Last chaff / inlet temperature, °F. -1 until a frame carries one. */
   int16_t et_ = -1;
+  /** @brief Last active probe temperature, °F. -1 until a frame carries one. */
+  int16_t active_ = -1;
   /** @brief Heater level from the last status frame. */
   uint8_t heat_ = 0;
   /** @brief Fan level from the last status frame. */
   uint8_t fan_ = 0;
+  /** @brief True when the last status frame had byte 21 equal to 2. */
+  bool statusCoolingByte_ = false;
+  /** @brief Refusal and hardware event bits reported in telemetry. */
+  uint16_t eventBits_ = 0;
+  /** @brief Latest packed reply 28 or 40. */
+  uint16_t lastReply_ = 0;
+  /** @brief Base temperature from the latest START refusal. */
+  int16_t baseTempF_ = -1;
+  /** @brief Firmware major from reply 39. */
+  uint8_t fwMajor_ = 0;
+  /** @brief Firmware minor from reply 39. */
+  uint8_t fwMinor_ = 0;
+  /** @brief Firmware patch from reply 39. */
+  uint8_t fwPatch_ = 0;
+  /** @brief BLE chip id from reply 39. */
+  uint8_t bleChip_ = 0;
+  /** @brief Raw thermistor flag from reply 39. */
+  uint8_t thermistorFlag_ = 0;
+  /** @brief START refusal is waiting to be observed by the bridge. */
+  bool startRefused_ = false;
   /** @brief Roast seconds from the last status frame. */
   uint16_t roastTimeS_ = 0;
   /** @brief Count of status frames seen since boot. */
@@ -178,10 +229,16 @@ class Sr900Ble {
   uint8_t streamAttempts_ = 0;
   /** @brief Heartbeats spent waiting for the first status frame. */
   uint8_t streamWaited_ = 0;
-  /** @brief Settings frame was acknowledged by the stack. */
+  /** @brief Settings frame was written on this connection. */
   bool settingsPushed_ = false;
   /** @brief Roaster sent the settings acknowledgement. */
   bool settingsAcked_ = false;
+  /** @brief Post-handshake settings decision has been made for this session. */
+  bool settingsSessionHandled_ = false;
+  /** @brief Heartbeats spent waiting for reply 28 code 6. */
+  uint8_t settingsWaited_ = 0;
+  /** @brief Last settings byte written, or the default before the first write. */
+  uint8_t lastSettings_ = DEFAULT_SETTINGS;
   /** @brief Handshake finished. Commands may be written. */
   bool handshakeDone_ = false;
   /** @brief Heartbeats since the last MAC request. */
